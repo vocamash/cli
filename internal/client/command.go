@@ -21,7 +21,7 @@ const usage = `vcm  ·  Vocamash language learning data for people and agents
   vcm skill install [--dir SKILLS_ROOT] [--force]
   vcm tools
   vcm call TOOL [JSON|-]
-  vcm lookup WORD... | -
+  vcm lookup WORD... | - [--detail LEVEL] [--context TEXT|-] [--fields LIST]
   vcm context [--goal TEXT] [--available-minutes N]
   vcm progress [--days N]
   vcm memory list [--category CATEGORY] [--word WORD]
@@ -41,6 +41,7 @@ const usage = `vcm  ·  Vocamash language learning data for people and agents
 
 Pass --json for compact JSON. List commands support --limit N and --offset N.
 Use - to read one term per line for lookup or vocab add, or a JSON object for call.
+Run vcm lookup --help for detail levels, filters and pagination.
 Writes generate a unique key. Retry with the same --idempotency-key KEY and arguments.
 Set VCM_TOKEN for a token scoped in the console. Use auth login for interactive tests.
 `
@@ -144,6 +145,10 @@ func (c *command) run(ctx context.Context, argv []string) error {
 	c.compact = opts["json"] != ""
 	delete(opts, "json")
 	if opts["help"] != "" || len(parts) > 0 && parts[0] == "help" || len(parts) == 0 && len(opts) == 0 {
+		if len(parts) > 0 && parts[0] == "lookup" || slices.Equal(parts, []string{"help", "lookup"}) {
+			_, err = io.WriteString(c.out, lookupUsage)
+			return err
+		}
 		_, err = io.WriteString(c.out, usage)
 		return err
 	}
@@ -248,6 +253,9 @@ func (c *command) tool(parts []string, opts options) (string, object, error) {
 			allowed = []string{"no-schedule", "plan-id", "source-id"}
 		}
 		if len(params) == 1 && params[0] == "-" {
+			if action == "lookup" && opts["context"] == "-" {
+				return "", nil, errors.New("stdin can supply either terms or context, use vcm call lookup_words - for both")
+			}
 			words, err := c.words()
 			if err != nil {
 				return "", nil, err
@@ -259,6 +267,15 @@ func (c *command) tool(parts []string, opts options) (string, object, error) {
 		}
 		count = len(params)
 		args["words"] = params
+		if action == "lookup" {
+			if count != 1 && (opts["cursor"] != "" || opts["sense-ids"] != "") {
+				return "", nil, errors.New("--cursor and --sense-ids require a single term")
+			}
+			if err := c.lookupOptions(args, opts); err != nil {
+				return "", nil, err
+			}
+			return name, args, nil
+		}
 	case "context":
 		name, allowed = "get_learning_context", []string{"available-minutes", "goal"}
 	case "progress":

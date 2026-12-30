@@ -204,6 +204,10 @@ func TestToolAliases(t *testing.T) {
 		{[]string{"memory", "list", "--category", "goal"}, "", "get_learning_memory", `{"category":"goal"}`, false},
 		{[]string{"plan", "list", "--limit", "4"}, "", "get_study_plan", `{"limit":4}`, false},
 		{[]string{"lookup", "-"}, " catch up \n\napply\r\n", "lookup_words", `{"words":["catch up","apply"]}`, false},
+		{[]string{"lookup", "run", "--detail", "brief", "--pos", "verb", "--kind", "word, phrasal_verb", "--transitivity", "transitive", "--rank-by", "relevance", "--context", "-"}, "She runs a shop.\n", "lookup_words", `{"words":["run"],"detail":"brief","pos":["verb"],"kind":["word","phrasal_verb"],"transitivity":["transitive"],"rank_by":"relevance","context":"She runs a shop."}`, false},
+		{[]string{"lookup", "-", "--detail=identity"}, "bank\ntake off\n", "lookup_words", `{"words":["bank","take off"],"detail":"identity"}`, false},
+		{[]string{"lookup", "bank", "--detail", "detailed", "--sense-ids", "20cb5930-d395-4a71-8169-aa886df62327", "--fields", "definition, examples,grammar,forms", "--example-limit", "0"}, "", "lookup_words", `{"words":["bank"],"detail":"detailed","sense_ids":["20cb5930-d395-4a71-8169-aa886df62327"],"fields":["definition","examples","grammar","forms"],"example_limit":0}`, false},
+		{[]string{"lookup", "--rank-by=dictionary", "set", "--detail", "full", "--sense-limit", "100", "--cursor", "AAAAAzAxMjM0NTY3ODlhYmNkZWY"}, "", "lookup_words", `{"words":["set"],"detail":"full","rank_by":"dictionary","sense_limit":100,"cursor":"AAAAAzAxMjM0NTY3ODlhYmNkZWY"}`, false},
 		{[]string{"vocab", "add", "apply", "catch up", "--no-schedule"}, "", "capture_vocabulary", `{"words":["apply","catch up"],"schedule":false}`, true},
 		{[]string{"vocab", "profile", "word"}, "", "get_word_profile", `{"word":"word"}`, false},
 		{[]string{"vocab", "list", "--status", "saved", "--offset", "4"}, "", "search_vocabulary", `{"status":"saved","offset":4}`, false},
@@ -274,6 +278,16 @@ func TestInvalidInputMakesNoRequest(t *testing.T) {
 		{"call", "archive_vocabulary", `{"idempotency_key":"first"}`, "--idempotency-key", "other"},
 		{"context", "--bogus", "1"}, {"review", "due", "--limit", "x"}, {"lookup"}, {"assess"},
 		{"lens", "analyze", "https://example.org/file.mp4"},
+		{"lookup", "go", "--detail", "verbose"}, {"lookup", "go", "--rank-by", "guess"},
+		{"lookup", "go", "--sense-limit", "0"}, {"lookup", "go", "--sense-limit", "101"},
+		{"lookup", "go", "--example-limit", "-1"}, {"lookup", "go", "--example-limit", "3.5"},
+		{"lookup", "go", "--example-limit", "11"}, {"lookup", "go", "--fields", "definition,,grammar"},
+		{"lookup", "go", "--detail", "identity", "--fields", "examples"},
+		{"lookup", "go", "--detail", "identity", "--sense-limit", "1"},
+		{"lookup", "go", "--detail", "identity", "--context", "go home"},
+		{"lookup", "go", "up", "--cursor", "next"}, {"lookup", "go", "up", "--sense-ids", "id"},
+		{"lookup", "go", "--context", strings.Repeat("海", 1025)}, {"lookup", "go", "--context", "-"},
+		{"lookup", "go", "--sense-offset", "2"}, {"lookup", "go", "--include-examples", "false"},
 	} {
 		if err := c.run(t.Context(), args); err == nil {
 			t.Fatalf("accepted %v", args)
@@ -326,5 +340,39 @@ func TestSkillAndFiles(t *testing.T) {
 		} else if args["text"] != "content" || args["data_base64"] != nil {
 			t.Fatal("expected plain text")
 		}
+	}
+}
+
+func TestLookupContexts(t *testing.T) {
+	const input = `{"queries":[{"id":"a","word":"bank","context":"river bank"},{"id":"b","word":"bank","context":"bank account"}],"detail":"brief"}`
+	const output = `{"items":[{"id":"a","selection":{"status":"matched"}},{"id":"b","selection":{"status":"ambiguous"}}]}`
+	c, out, diag := harness(t, func(r *http.Request) (*http.Response, error) {
+		var want object
+		if r.URL.Path != agentAPI+"/tools/lookup_words" || r.URL.RawQuery != "" || json.Unmarshal([]byte(input), &want) != nil || !reflect.DeepEqual(readObject(t, r), want) {
+			t.Fatal("batch was changed")
+		}
+		return reply(200, output)
+	})
+	c.in = strings.NewReader(input)
+	execute(t, c, "call", "lookup_words", "-", "--json")
+	if out.String() != output+"\n" || diag.Len() != 0 {
+		t.Fatal("unexpected output or diagnostics")
+	}
+}
+
+func TestLookupInputAndHelp(t *testing.T) {
+	c, out, diag := harness(t, nil)
+	execute(t, c, "lookup", "--help")
+	for _, flag := range []string{"--detail", "--fields", "--context", "--sense-ids", "--cursor"} {
+		if !strings.Contains(out.String(), flag) {
+			t.Errorf("missing %s", flag)
+		}
+	}
+	const private = "private context"
+	in := strings.NewReader(private)
+	c.in = in
+	err := c.run(t.Context(), []string{"lookup", "-", "--context", "-"})
+	if err == nil || in.Len() != len(private) || strings.Contains(err.Error()+diag.String(), private) {
+		t.Fatal("conflicting stdin sources must fail before reading")
 	}
 }

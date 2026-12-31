@@ -2,7 +2,7 @@ package client
 
 import (
 	"bytes"
-	"encoding/base64"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -41,7 +41,7 @@ func (c *command) words() ([]string, error) {
 	return words, nil
 }
 
-func (c *command) source(path, format, title string) (object, error) {
+func (c *command) source(path, format, title string) (object, []byte, error) {
 	if format == "" {
 		format = strings.TrimPrefix(filepath.Ext(path), ".")
 		if path == "-" {
@@ -50,14 +50,13 @@ func (c *command) source(path, format, title string) (object, error) {
 	}
 	format = strings.ToLower(format)
 	binary := false
-	limit := int64(maxBody)
+	const limit = 5 << 20
 	switch format {
 	case "epub", "docx":
 		binary = true
-		limit = 5 << 20
 	case "txt", "srt", "vtt", "transcript":
 	default:
-		return nil, errors.New("provide --format txt, epub, docx, srt, vtt or transcript")
+		return nil, nil, errors.New("provide --format txt, epub, docx, srt, vtt or transcript")
 	}
 	if title == "" {
 		title = filepath.Base(path)
@@ -66,33 +65,36 @@ func (c *command) source(path, format, title string) (object, error) {
 		}
 	}
 	if !utf8.ValidString(title) || utf8.RuneCountInString(title) > 240 {
-		return nil, errors.New("provide a UTF-8 title of up to 240 characters with --title")
+		return nil, nil, errors.New("provide a UTF-8 title of up to 240 characters with --title")
 	}
 	r := c.in
 	if path != "-" {
 		file, err := os.Open(path)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		defer file.Close()
 		r = file
 	}
 	data, err := readBounded(r, limit)
 	if err != nil {
-		return nil, fmt.Errorf("cannot read %s source: %w", format, err)
+		return nil, nil, fmt.Errorf("cannot read %s source: %w", format, err)
 	}
 	if len(data) == 0 {
-		return nil, errors.New("source is empty")
+		return nil, nil, errors.New("source is empty")
 	}
 	args := object{"title": title, "format": format}
-	if binary {
-		args["data_base64"] = base64.StdEncoding.EncodeToString(data)
-	} else {
-		data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
-		if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 || utf8.RuneCount(data) > 2000000 {
-			return nil, errors.New("use UTF-8 text up to 2,000,000 characters")
+	if !binary {
+		text := bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
+		if !utf8.Valid(text) || bytes.IndexByte(text, 0) >= 0 || utf8.RuneCount(text) > 2000000 {
+			return nil, nil, errors.New("use UTF-8 text up to 2,000,000 characters")
 		}
-		args["text"] = string(data)
+		if utf8.RuneCount(text) <= 20000 {
+			args["text"] = string(text)
+			return args, nil, nil
+		}
 	}
-	return args, nil
+	args["size_bytes"] = len(data)
+	args["sha256"] = fmt.Sprintf("%x", sha256.Sum256(data))
+	return args, data, nil
 }

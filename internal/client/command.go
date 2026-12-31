@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -22,25 +21,68 @@ const usage = `vcm  ·  Vocamash language learning data for people and agents
   vcm tools
   vcm call TOOL [JSON|-]
   vcm lookup WORD... | - [--detail LEVEL] [--context TEXT|-] [--fields LIST]
-  vcm context [--goal TEXT] [--available-minutes N]
-  vcm progress [--days N]
+  vcm context [--goal TEXT] [--available-minutes N] [--include-weaknesses true|false]
+  vcm progress [--days N] [--end-date YYYY-MM-DD] [--word WORD] [--plan-id ID] [--rating RATING] [--skill SKILL]
+  vcm timezone IANA_ZONE
   vcm memory list [--category CATEGORY] [--word WORD]
-  vcm vocab add WORD... [--no-schedule] [--plan-id ID] [--source-id ID]
-  vcm vocab list [--query TEXT] [--status STATUS] [--plan-id ID] [--source-id ID]
+  vcm memory observe CATEGORY TEXT|- [--word WORD] [--review-id ID] [--sense-id ID] [--skill SKILL]
+
+  vcm vocab add WORD... [--no-schedule] [--plan-id ID] [--source-id ID] [--sense-id ID]
+  vcm vocab encounter WORD... [--source-kind KIND] [--source-id ID] [--start-ms N] [--end-ms N]
+  vcm vocab list | count | stats [filters]
   vcm vocab profile WORD
-  vcm plan list [--plan-id ID]
+  vcm vocab archive | restore WORD...
+  vcm vocab remove | pause | resume (WORD... | --entry-ids LIST)
+  vcm vocab update (WORD... | --entry-ids LIST) [--note TEXT|- | --clear-note] [--tags LIST | --clear-tags]
+                           [--starred true|false] [--paused true|false]
+  vcm vocab import - [--no-schedule] [--plan-id ID] [--source-id ID]
+  vcm vocab export [filters] [--json]
+
+  vcm plan list [--plan-id ID] [--query TEXT]
+  vcm plan words ID [filters]
+  vcm plan preview [--word-count N] [daily limits]
+  vcm plan create NAME [--kind study|collection] [--add-words LIST] [daily limits]
+  vcm plan update ID --version N [--name NAME] [daily limits] [--add-words LIST] [--remove-words LIST]
+  vcm plan add | remove ID WORD... --version N
+  vcm plan copy | move ID TARGET_ID WORD... --version N --target-version N
+  vcm plan archive | restore | clear | delete ID --version N
+
   vcm review due [--limit N] [--plan-id ID] [--due-only] [--take-over]
-  vcm review submit ATTEMPT_ID again|hard|good|easy [--assistance KIND] [--state-version N]
+                 [--words LIST] [--exclude-words LIST] [--allow-early]
+  vcm review preview WORD
+  vcm review submit ATTEMPT_ID RATING [--assistance KIND] [--state-version N]
+                    [--skill SKILL] [--sense-id ID] [--elapsed-ms N] [--error-types LIST]
   vcm review undo REVIEW_ID
+  vcm review skip | release ATTEMPT_ID
+  vcm review practice WORD RATING [--skill SKILL] [--assistance KIND] [--elapsed-ms N]
+  vcm review reset (WORD | --entry-id ID) --state-version N --confirm
+  vcm review history | stats [same filters as progress]
+  vcm review forecast [--days N] [--plan-id ID]
+
   vcm lens analyze FILE|- [--format txt|epub|docx|srt|vtt|transcript] [--title TEXT]
   vcm lens text TEXT|-
+  vcm lens job JOB_ID
   vcm lens sources [--query TEXT]
   vcm lens report SOURCE_ID
   vcm lens candidates SOURCE_ID
   vcm assess [--resume SESSION_ID]
+  vcm assess history [--limit N] [--offset N]
+  vcm assess result SESSION_ID
 
 Pass --json for compact JSON. List commands support --limit N and --offset N.
-Use - to read one term per line for lookup or vocab add, or a JSON object for call.
+Vocabulary filters: --query TEXT --status STATUS --plan-id ID --source-id ID
+  --words LIST --entry-ids LIST --include-archived true|false --mastery LEVEL
+  --tag TAG --starred true|false --saved-from/--saved-until/--reviewed-from/--reviewed-until RFC3339
+  list/plan words/export also support --sort-by FIELD --order asc|desc --fields LIST
+  and --include-dictionary (up to 32 terms per page).
+Daily limits: --daily-minutes N --daily-new N --daily-reviews N
+LIST is comma-separated. Use - for WORD... to read one term per line, or a JSON object for call.
+Import reads lines or JSON words from stdin in batches of 200. Export writes all matching
+words one per line, or a JSON object with --json. Import restores headings only.
+Use --no-schedule alone or with a collection. A study plan always schedules new members.
+RATING is the learner's explicit again, hard, good or easy. Practice leaves FSRS unchanged.
+Accumulate all skipped words for this session and pass the full set on each queue call.
+Use --exclude-words - to read one heading per line, including headings with commas.
 Run vcm lookup --help for detail levels, filters and pagination.
 Writes generate a unique key. Retry with the same --idempotency-key KEY and arguments.
 Set VCM_TOKEN for a token scoped in the console. Use auth login for interactive tests.
@@ -103,11 +145,14 @@ func parse(argv []string) ([]string, options, error) {
 			continue
 		}
 		flag, value, hasValue := strings.Cut(arg[2:], "=")
+		if flag == "version" && len(parts) > 0 && parts[0] == "plan" {
+			flag = "plan-version"
+		}
 		if _, ok := opts[flag]; ok {
 			return nil, nil, fmt.Errorf("duplicate option --%s", flag)
 		}
 		switch flag {
-		case "json", "help", "version", "force", "no-schedule", "take-over", "due-only":
+		case "json", "help", "version", "force", "no-schedule", "take-over", "due-only", "include-dictionary", "allow-early", "confirm", "clear-note", "clear-tags":
 			if hasValue {
 				return nil, nil, fmt.Errorf("--%s takes no value", flag)
 			}
@@ -187,6 +232,9 @@ func (c *command) run(ctx context.Context, argv []string) error {
 		}
 		return c.print(result)
 	case "assess":
+		if len(parts) > 1 && (parts[1] == "history" || parts[1] == "result") {
+			break
+		}
 		if len(parts) != 1 || opts.only("resume") != nil {
 			return errors.New("usage: vcm assess [--resume SESSION_ID]")
 		}
@@ -194,6 +242,15 @@ func (c *command) run(ctx context.Context, argv []string) error {
 	}
 	key := opts["idempotency-key"]
 	delete(opts, "idempotency-key")
+	if len(parts) >= 2 && parts[0] == "vocab" && (parts[1] == "import" || parts[1] == "export") {
+		return c.bulk(ctx, parts, opts, key)
+	}
+	if len(parts) >= 2 && parts[0] == "lens" && parts[1] == "analyze" {
+		if len(parts) != 3 || opts.only("format", "title") != nil {
+			return errors.New("usage: vcm lens analyze FILE|- [--format FORMAT] [--title TITLE]")
+		}
+		return c.analyze(ctx, parts[2], opts, key)
+	}
 	name, args, err := c.tool(parts, opts)
 	if err != nil {
 		return err
@@ -213,7 +270,7 @@ func (c *command) tool(parts []string, opts options) (string, object, error) {
 	action := parts[0]
 	params := parts[1:]
 	switch action {
-	case "vocab", "plan", "review", "memory", "lens":
+	case "vocab", "plan", "review", "memory", "lens", "assess":
 		if len(params) == 0 {
 			return "", nil, fmt.Errorf("expected a %s subcommand; see vcm --help", action)
 		}
@@ -245,56 +302,100 @@ func (c *command) tool(parts []string, opts options) (string, object, error) {
 			}
 		}
 		return params[0], args, nil
-	case "lookup", "vocab add":
-		max := 32
-		name = "lookup_words"
-		if action == "vocab add" {
-			name, max = "capture_vocabulary", 200
-			allowed = []string{"no-schedule", "plan-id", "source-id"}
+	case "lookup":
+		if len(params) == 1 && params[0] == "-" && opts["context"] == "-" {
+			return "", nil, errors.New("stdin can supply either terms or context, use vcm call lookup_words - for both")
 		}
-		if len(params) == 1 && params[0] == "-" {
-			if action == "lookup" && opts["context"] == "-" {
-				return "", nil, errors.New("stdin can supply either terms or context, use vcm call lookup_words - for both")
+		words, err := c.terms(params, 32)
+		if err != nil {
+			return "", nil, err
+		}
+		if len(words) != 1 && (opts["cursor"] != "" || opts["sense-ids"] != "") {
+			return "", nil, errors.New("--cursor and --sense-ids require a single term")
+		}
+		args["words"] = words
+		if err := c.lookupOptions(args, opts); err != nil {
+			return "", nil, err
+		}
+		return "lookup_words", args, nil
+	case "context":
+		name, allowed = "get_learning_context", []string{"available-minutes", "goal", "include-weaknesses"}
+	case "progress", "review history", "review stats":
+		name, allowed = "get_learning_progress", append(page, "days", "end-date", "word", "plan-id", "skill", "rating")
+		if action == "review stats" && opts["limit"] == "" {
+			args["limit"] = 1
+		}
+	case "timezone":
+		name, count = "save_time_zone", 1
+		if len(params) == count {
+			args["time_zone"] = params[0]
+		}
+	case "memory observe":
+		name, count, allowed = "record_learning_observation", 2, []string{"word", "sense-id", "review-id", "skill"}
+		if len(params) == count {
+			data, err := c.input(params[1], 2002)
+			if err != nil {
+				return "", nil, err
 			}
+			args["category"], args["content"] = params[0], strings.TrimSpace(string(data))
+		}
+	case "memory list":
+		name, allowed = "get_learning_memory", append(page, "category", "word")
+	case "vocab list", "vocab count", "vocab stats", "plan words":
+		return vocabularyQuery(action, params, opts)
+	case "vocab profile", "review preview", "review reset":
+		name, count = "get_word_profile", 1
+		if action == "review preview" {
+			name = "preview_review"
+		}
+		if action == "review reset" {
+			name, allowed = "reset_review", []string{"confirm", "state-version", "entry-id"}
+			if opts["entry-id"] != "" {
+				count = 0
+			}
+			if opts["confirm"] == "" || opts["state-version"] == "" {
+				return "", nil, errors.New("reset requires --confirm and --state-version N")
+			}
+		}
+		if len(params) == 1 {
+			args["word"] = params[0]
+		}
+	case "vocab add", "vocab encounter", "vocab archive", "vocab restore", "vocab remove", "vocab pause", "vocab resume", "vocab update":
+		return c.editVocabulary(action, params, opts)
+	case "plan list":
+		name, allowed = "get_study_plan", append(page, "plan-id", "query")
+	case "plan create", "plan preview", "plan update", "plan add", "plan remove", "plan copy", "plan move", "plan archive", "plan restore", "plan clear", "plan delete":
+		return c.editPlan(action, params, opts)
+	case "review forecast":
+		name, allowed = "get_review_forecast", []string{"days", "plan-id"}
+	case "review skip", "review release":
+		name, count = "release_review", 1
+		if len(params) == count {
+			args["attempt_id"], args["skip"] = params[0], action == "review skip"
+		}
+	case "review practice":
+		name, count, allowed = "record_practice", 2, []string{"skill", "assistance", "elapsed-ms"}
+		if len(params) == count {
+			args["word"], args["rating"] = params[0], params[1]
+		}
+	case "review due":
+		if opts["exclude-words"] == "-" {
 			words, err := c.words()
 			if err != nil {
 				return "", nil, err
 			}
-			params = words
-		}
-		if len(params) == 0 || len(params) > max {
-			return "", nil, fmt.Errorf("%s expects 1 to %d terms", action, max)
-		}
-		count = len(params)
-		args["words"] = params
-		if action == "lookup" {
-			if count != 1 && (opts["cursor"] != "" || opts["sense-ids"] != "") {
-				return "", nil, errors.New("--cursor and --sense-ids require a single term")
+			if len(words) == 0 {
+				return "", nil, errors.New("expected skipped words on stdin")
 			}
-			if err := c.lookupOptions(args, opts); err != nil {
-				return "", nil, err
-			}
-			return name, args, nil
+			args["exclude_words"] = words
+			delete(opts, "exclude-words")
 		}
-	case "context":
-		name, allowed = "get_learning_context", []string{"available-minutes", "goal"}
-	case "progress":
-		name, allowed = "get_learning_progress", append(page, "days")
-	case "memory list":
-		name, allowed = "get_learning_memory", append(page, "category", "word")
-	case "vocab list":
-		name, allowed = "search_vocabulary", append(page, "status", "query", "plan-id", "source-id")
-	case "vocab profile":
-		name, count = "get_word_profile", 1
-		if len(params) == count {
-			args["word"] = params[0]
+		if opts["allow-early"] != "" && (opts["words"] == "" || opts["due-only"] != "") {
+			return "", nil, errors.New("use --allow-early with --words LIST and omit --due-only")
 		}
-	case "plan list":
-		name, allowed = "get_study_plan", append(page, "plan-id")
-	case "review due":
-		name, allowed = "get_review_queue", []string{"limit", "plan-id", "take-over", "due-only"}
+		name, allowed = "get_review_queue", []string{"limit", "plan-id", "take-over", "due-only", "words", "exclude-words", "allow-early"}
 	case "review submit":
-		name, count, allowed = "submit_review", 2, []string{"assistance", "state-version", "skill", "sense-id", "elapsed-ms"}
+		name, count, allowed = "submit_review", 2, []string{"assistance", "state-version", "skill", "sense-id", "elapsed-ms", "error-types"}
 		if len(params) == count {
 			args["attempt_id"], args["rating"], args["rating_source"] = params[0], params[1], "learner_explicit"
 		}
@@ -303,12 +404,18 @@ func (c *command) tool(parts []string, opts options) (string, object, error) {
 		if len(params) == count {
 			args["review_id"] = params[0]
 		}
-	case "lens analyze":
-		if len(params) != 1 || opts.only("format", "title") != nil {
-			return "", nil, errors.New("usage: vcm lens analyze FILE|- [--format FORMAT] [--title TITLE]")
+	case "assess history":
+		name, allowed = "get_vocabulary_estimate", page
+	case "assess result":
+		name, count = "get_assessment_result", 1
+		if len(params) == count {
+			args["session_id"] = params[0]
 		}
-		upload, err := c.source(params[0], opts["format"], opts["title"])
-		return "analyze_content", upload, err
+	case "lens job":
+		name, count = "get_content_analysis_job", 1
+		if len(params) == count {
+			args["job_id"] = params[0]
+		}
 	case "lens text":
 		name, count, allowed = "analyze_text", 1, page
 		if len(params) == count {
@@ -334,25 +441,5 @@ func (c *command) tool(parts []string, opts options) (string, object, error) {
 	if len(params) != count {
 		return "", nil, fmt.Errorf("unexpected number of arguments for %s; see vcm --help", action)
 	}
-	if err := opts.only(allowed...); err != nil {
-		return "", nil, err
-	}
-	for flag, value := range opts {
-		key := strings.ReplaceAll(flag, "-", "_")
-		switch flag {
-		case "limit", "offset", "days", "available-minutes", "state-version", "elapsed-ms":
-			n, err := strconv.Atoi(value)
-			if err != nil {
-				return "", nil, fmt.Errorf("--%s must be an integer", flag)
-			}
-			args[key] = n
-		case "take-over", "due-only":
-			args[key] = true
-		case "no-schedule":
-			args["schedule"] = false
-		default:
-			args[key] = value
-		}
-	}
-	return name, args, nil
+	return withOptions(name, args, opts, allowed...)
 }

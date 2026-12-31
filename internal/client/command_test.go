@@ -34,6 +34,7 @@ func harness(t *testing.T, handler transport) (*command, *bytes.Buffer, *bytes.B
 	t.Setenv("VCM_TOKEN", "vcm_cli_sample")
 	t.Setenv("VCM_BASE_URL", "https://unrelated.invalid")
 	var out, diagnostics bytes.Buffer
+	contracts := toolContracts(t)
 	client := httpClient()
 	client.Transport = transport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Scheme != "https" || r.URL.Host != "vocamash.com" || r.URL.User != nil {
@@ -42,6 +43,7 @@ func harness(t *testing.T, handler transport) (*command, *bytes.Buffer, *bytes.B
 		if handler == nil {
 			t.Fatalf("unexpected network access to %s", r.URL.Path)
 		}
+		checkContract(t, contracts, r)
 		return handler(r)
 	})
 	return &command{version: "test", in: strings.NewReader(""), out: &out, errOut: &diagnostics, http: client,
@@ -219,6 +221,50 @@ func TestToolAliases(t *testing.T) {
 		{[]string{"lens", "sources", "--query", "Alice"}, "", "search_content_sources", `{"query":"Alice"}`, false},
 		{[]string{"lens", "candidates", "id"}, "", "get_learning_candidates", `{"source_id":"id"}`, false},
 		{[]string{"lens", "report", "id"}, "", "get_analysis", `{"source_id":"id"}`, false},
+		{[]string{"timezone", "Asia/Shanghai"}, "", "save_time_zone", `{"time_zone":"Asia/Shanghai"}`, true},
+		{[]string{"memory", "observe", "goal", "-", "--word", "bank"}, "Business English\n", "record_learning_observation", `{"word":"bank","category":"goal","content":"Business English"}`, true},
+		{[]string{"vocab", "encounter", "bank", "--source-kind", "subtitle", "--start-ms", "1000", "--end-ms", "1400"}, "", "record_encounters", `{"words":["bank"],"source_kind":"subtitle","start_ms":1000,"end_ms":1400}`, true},
+		{[]string{"vocab", "list", "--words", "bank, catch up", "--fields", "word,status", "--include-dictionary", "--sort-by", "word", "--order", "asc", "--include-archived", "false"}, "", "search_vocabulary", `{"words":["bank","catch up"],"fields":["word","status"],"include_dictionary":true,"sort_by":"word","order":"asc","include_archived":false}`, false},
+		{[]string{"vocab", "count", "--status", "active", "--plan-id", "id"}, "", "search_vocabulary", `{"count_only":true,"status":"active","plan_id":"id"}`, false},
+		{[]string{"vocab", "stats", "--tag", "business", "--starred", "true", "--saved-from", "2025-12-31T00:00:00Z"}, "", "get_vocabulary_stats", `{"tag":"business","starred":true,"saved_from":"2025-12-31T00:00:00Z"}`, false},
+		{[]string{"vocab", "archive", "-"}, "bank\ncatch up", "archive_vocabulary", `{"words":["bank","catch up"],"archived":true}`, true},
+		{[]string{"vocab", "restore", "bank"}, "", "archive_vocabulary", `{"words":["bank"],"archived":false}`, true},
+		{[]string{"vocab", "remove", "--entry-ids", "a,b"}, "", "update_vocabulary", `{"entry_ids":["a","b"],"remove":true}`, true},
+		{[]string{"vocab", "update", "--entry-ids", "a", "--starred", "true"}, "", "update_vocabulary", `{"entry_ids":["a"],"starred":true}`, true},
+		{[]string{"review", "reset", "--entry-id", "a", "--state-version", "7", "--confirm"}, "", "reset_review", `{"entry_id":"a","state_version":7,"confirm":true}`, true},
+		{[]string{"review", "due", "--exclude-words", "-"}, "king’s\nready, set, go\n", "get_review_queue", `{"exclude_words":["king’s","ready, set, go"]}`, true},
+		{[]string{"vocab", "remove", "bank"}, "", "update_vocabulary", `{"words":["bank"],"remove":true}`, true},
+		{[]string{"vocab", "pause", "bank"}, "", "update_vocabulary", `{"words":["bank"],"paused":true}`, true},
+		{[]string{"vocab", "resume", "bank"}, "", "update_vocabulary", `{"words":["bank"],"paused":false}`, true},
+		{[]string{"vocab", "update", "bank", "--note", "-", "--tags", "travel, business", "--starred", "false", "--paused", "true"}, "money\n", "update_vocabulary", `{"words":["bank"],"note":"money","tags":["travel","business"],"starred":false,"paused":true}`, true},
+		{[]string{"vocab", "update", "bank", "--clear-note", "--clear-tags"}, "", "update_vocabulary", `{"words":["bank"],"note":"","tags":[]}`, true},
+		{[]string{"plan", "preview", "--word-count", "47", "--daily-new", "3"}, "", "preview_study_plan", `{"word_count":47,"daily_new":3}`, false},
+		{[]string{"plan", "create", "News", "--kind", "collection", "--add-words", "bank,cat"}, "", "save_study_plan", `{"name":"News","kind":"collection","add_words":["bank","cat"]}`, true},
+		{[]string{"plan", "words", "id", "--query", "ban", "--limit", "5"}, "", "search_vocabulary", `{"plan_id":"id","query":"ban","limit":5}`, false},
+		{[]string{"plan", "list", "--query", "News"}, "", "get_study_plan", `{"query":"News"}`, false},
+		{[]string{"plan", "update", "id", "--version=4", "--daily-reviews", "6", "--name", "Daily"}, "", "save_study_plan", `{"plan_id":"id","version":4,"daily_reviews":6,"name":"Daily"}`, true},
+		{[]string{"plan", "add", "id", "-", "--version", "1"}, "bank\ncatch up", "save_study_plan", `{"plan_id":"id","version":1,"add_words":["bank","catch up"]}`, true},
+		{[]string{"plan", "remove", "id", "bank", "--version", "1"}, "", "save_study_plan", `{"plan_id":"id","version":1,"remove_words":["bank"]}`, true},
+		{[]string{"plan", "move", "id", "dst", "bank", "--version", "1", "--target-version", "5"}, "", "transfer_plan_words", `{"plan_id":"id","version":1,"target_plan_id":"dst","target_version":5,"words":["bank"],"move":true}`, true},
+		{[]string{"plan", "copy", "id", "dst", "bank", "--version", "1", "--target-version", "5"}, "", "transfer_plan_words", `{"plan_id":"id","version":1,"target_plan_id":"dst","target_version":5,"words":["bank"],"move":false}`, true},
+		{[]string{"plan", "archive", "id", "--version", "1"}, "", "save_study_plan", `{"plan_id":"id","version":1,"archived":true}`, true},
+		{[]string{"plan", "restore", "id", "--version", "1"}, "", "save_study_plan", `{"plan_id":"id","version":1,"archived":false}`, true},
+		{[]string{"plan", "clear", "id", "--version", "1"}, "", "save_study_plan", `{"plan_id":"id","version":1,"clear":true}`, true},
+		{[]string{"plan", "delete", "id", "--version", "1"}, "", "save_study_plan", `{"plan_id":"id","version":1,"delete":true}`, true},
+		{[]string{"review", "due", "--words", "bank,fox", "--exclude-words", "mint", "--allow-early"}, "", "get_review_queue", `{"words":["bank","fox"],"exclude_words":["mint"],"allow_early":true}`, true},
+		{[]string{"review", "preview", "bank"}, "", "preview_review", `{"word":"bank"}`, false},
+		{[]string{"review", "history", "--word", "bank", "--end-date", "2026-01-01", "--skill", "listening", "--rating", "again"}, "", "get_learning_progress", `{"word":"bank","end_date":"2026-01-01","skill":"listening","rating":"again"}`, false},
+		{[]string{"review", "stats", "--days", "30"}, "", "get_learning_progress", `{"days":30,"limit":1}`, false},
+		{[]string{"review", "forecast", "--days", "7", "--plan-id", "id"}, "", "get_review_forecast", `{"days":7,"plan_id":"id"}`, false},
+		{[]string{"review", "submit", "id", "again", "--error-types", "usage_gap,context_gap", "--skill", "speaking", "--elapsed-ms", "700"}, "", "submit_review", `{"attempt_id":"id","rating":"again","rating_source":"learner_explicit","error_types":["usage_gap","context_gap"],"skill":"speaking","elapsed_ms":700}`, true},
+		{[]string{"review", "skip", "id"}, "", "release_review", `{"attempt_id":"id","skip":true}`, true},
+		{[]string{"review", "release", "id"}, "", "release_review", `{"attempt_id":"id","skip":false}`, true},
+		{[]string{"review", "practice", "bank", "hard", "--assistance", "hint"}, "", "record_practice", `{"word":"bank","rating":"hard","assistance":"hint"}`, true},
+		{[]string{"review", "reset", "bank", "--state-version", "7", "--confirm"}, "", "reset_review", `{"word":"bank","state_version":7,"confirm":true}`, true},
+		{[]string{"lens", "job", "id"}, "", "get_content_analysis_job", `{"job_id":"id"}`, false},
+		{[]string{"assess", "history", "--limit", "5"}, "", "get_vocabulary_estimate", `{"limit":5}`, false},
+		{[]string{"assess", "result", "id"}, "", "get_assessment_result", `{"session_id":"id"}`, false},
+		{[]string{"context", "--include-weaknesses", "false"}, "", "get_learning_context", `{"include_weaknesses":false}`, false},
 		{[]string{"call", "get_vocabulary_estimate"}, "", "get_vocabulary_estimate", `{}`, false},
 		{[]string{"call", "save_time_zone", "-"}, `{"time_zone":"Asia/Shanghai"}`, "save_time_zone", `{"time_zone":"Asia/Shanghai"}`, true},
 		{[]string{"call", "start_assessment"}, "", "start_assessment", `{}`, true},
@@ -274,6 +320,12 @@ func TestRetryUsesSameKey(t *testing.T) {
 func TestInvalidInputMakesNoRequest(t *testing.T) {
 	c, _, _ := harness(t, nil)
 	for _, args := range [][]string{
+		{"plan", "delete", "id"}, {"plan", "update", "id", "--version", "2"}, {"plan", "move", "id", "dst", "bank", "--version", "2"},
+		{"plan", "add", "id", "--version", "1"}, {"plan", "clear", "id", "--version", "1", "--name", "new"},
+		{"review", "reset", "bank", "--state-version", "1"}, {"review", "reset", "bank", "--confirm"},
+		{"review", "due", "--allow-early"}, {"review", "due", "--words", "bank", "--allow-early", "--due-only"},
+		{"vocab", "update", "bank", "--starred", "maybe"}, {"vocab", "update", "bank", "--tags", "a", "--clear-tags"},
+		{"vocab", "count", "--limit", "1"}, {"vocab", "stats", "--fields", "status"}, {"vocab", "export", "--include-dictionary"},
 		{"call", "../../me"}, {"call", "bad?key=x"}, {"call", "lookup_words", "[]"}, {"call", "lookup_words", "{}{}"},
 		{"call", "archive_vocabulary", `{"idempotency_key":"first"}`, "--idempotency-key", "other"},
 		{"context", "--bogus", "1"}, {"review", "due", "--limit", "x"}, {"lookup"}, {"assess"},
@@ -329,15 +381,15 @@ func TestSkillAndFiles(t *testing.T) {
 		if err := os.WriteFile(file, []byte("content"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		args, err := c.source(file, "", "")
+		args, upload, err := c.source(file, "", "")
 		if err != nil || args["title"] != filepath.Base(file) || args["format"] != ext {
 			t.Fatal("wrong file metadata")
 		}
 		if ext == "epub" || ext == "docx" {
-			if args["data_base64"] != "Y29udGVudA==" || args["text"] != nil {
-				t.Fatal("expected base64 document")
+			if string(upload) != "content" || args["size_bytes"] != 7 || args["text"] != nil || args["data_base64"] != nil {
+				t.Fatal("expected raw upload")
 			}
-		} else if args["text"] != "content" || args["data_base64"] != nil {
+		} else if args["text"] != "content" || upload != nil {
 			t.Fatal("expected plain text")
 		}
 	}
@@ -374,5 +426,21 @@ func TestLookupInputAndHelp(t *testing.T) {
 	err := c.run(t.Context(), []string{"lookup", "-", "--context", "-"})
 	if err == nil || in.Len() != len(private) || strings.Contains(err.Error()+diag.String(), private) {
 		t.Fatal("conflicting stdin sources must fail before reading")
+	}
+}
+
+func TestRejectAmbiguousTargets(t *testing.T) {
+	c, _, _ := harness(t, nil)
+	for _, args := range [][]string{
+		{"review", "reset", "bank", "--entry-id", "a", "--state-version", "3", "--confirm"},
+		{"vocab", "remove", "bank", "--entry-ids", "a"},
+		{"vocab", "update", "--entry-ids", "a"},
+		{"vocab", "add", "--entry-ids", "a"},
+		{"review", "due", "--exclude-words", "-"},
+	} {
+		c.in = strings.NewReader("")
+		if err := c.run(t.Context(), args); err == nil {
+			t.Fatal("unexpectedly accepted", args)
+		}
 	}
 }

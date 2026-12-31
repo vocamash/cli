@@ -196,6 +196,12 @@ func TestRedirectsAndTools(t *testing.T) {
 }
 
 func TestToolAliases(t *testing.T) {
+	const (
+		replacement = `{"profile":"standard","replacement_session_id":"52f7a25e-9498-4c02-b8d0-f178adc08e30"}`
+		resume      = `{"session_id":"52f7a25e-9498-4c02-b8d0-f178adc08e30"}`
+		pause       = `{"session_id":"52f7a25e-9498-4c02-b8d0-f178adc08e30","expected_answered":0}`
+		abandon     = `{"session_id":"52f7a25e-9498-4c02-b8d0-f178adc08e30","expected_answered":3,"confirm":true}`
+	)
 	for _, test := range []struct {
 		argv              []string
 		input, name, want string
@@ -267,7 +273,12 @@ func TestToolAliases(t *testing.T) {
 		{[]string{"context", "--include-weaknesses", "false"}, "", "get_learning_context", `{"include_weaknesses":false}`, false},
 		{[]string{"call", "get_vocabulary_estimate"}, "", "get_vocabulary_estimate", `{}`, false},
 		{[]string{"call", "save_time_zone", "-"}, `{"time_zone":"Asia/Shanghai"}`, "save_time_zone", `{"time_zone":"Asia/Shanghai"}`, true},
-		{[]string{"call", "start_assessment"}, "", "start_assessment", `{}`, true},
+		{[]string{"call", "get_assessment_options"}, "", "get_assessment_options", `{}`, false},
+		{[]string{"call", "start_assessment", "-"}, `{"profile":"quick"}`, "start_assessment", `{"profile":"quick"}`, true},
+		{[]string{"call", "start_assessment", "-"}, replacement, "start_assessment", replacement, true},
+		{[]string{"call", "resume_assessment", "-"}, resume, "resume_assessment", resume, true},
+		{[]string{"call", "pause_assessment", "-"}, pause, "pause_assessment", pause, true},
+		{[]string{"call", "abandon_assessment", "-"}, abandon, "abandon_assessment", abandon, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			called := false

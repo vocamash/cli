@@ -41,7 +41,8 @@ vcm assess
 
 - `vcm review due` reserves prompts for 15 minutes. Rate each answer yourself with `vcm review submit ATTEMPT_ID good`, replacing the ID and choosing `again`, `hard`, `good` or `easy`. Report assistance with `--assistance hint` when appropriate.
 - `vcm lens text -` reads a short passage from stdin without saving it. `vcm lens analyze` uploads the file for processing and saves its title, vocabulary statistics and cue times in your account. Use TXT, SRT, VTT, a transcript, EPUB or DOCX you are authorized to process. For videos and podcasts, supply captions or a transcript.
-- `vcm assess` runs the interactive vocabulary test in a terminal using a CLI login. Type `q` to pause. Agent-assisted assessments are recorded separately. Inspect completed results with `vcm assess history` and `vcm assess result SESSION_ID`.
+- `vcm assess` runs the interactive vocabulary test in a terminal using a CLI login. Type `q` to pause and run `vcm assess` again to continue. Inspect completed results with `vcm assess history` and `vcm assess result SESSION_ID`.
+- To continue an agent-assisted assessment in another chat, ask the agent to check `get_assessment_options` and resume your session. You can also inspect progress with `vcm call get_assessment_options --json`. Resuming is free. Assisted tests expire after 30 days of inactivity. Abandoning one ends it without a score or refund. Free accounts share one new test per UTC month across formal and assisted modes. If a test update interrupts an assisted session, check for a free replacement in the same UTC month.
 
 ## Manage vocabulary and lists
 

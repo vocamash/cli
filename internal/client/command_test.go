@@ -392,7 +392,7 @@ func TestSkillAndFiles(t *testing.T) {
 		if err := os.WriteFile(file, []byte("content"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		args, upload, err := c.source(file, "", "")
+		args, upload, err := c.source(t.Context(), file, options{})
 		if err != nil || args["title"] != filepath.Base(file) || args["format"] != ext {
 			t.Fatal("wrong file metadata")
 		}

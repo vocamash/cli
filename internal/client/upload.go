@@ -25,11 +25,11 @@ type analysisJob struct {
 }
 
 func (c *command) analyze(ctx context.Context, path string, opts options, key string) error {
-	args, data, err := c.source(path, opts["format"], opts["title"])
+	token, _, err := credential()
 	if err != nil {
 		return err
 	}
-	token, _, err := credential()
+	args, data, err := c.source(ctx, path, opts)
 	if err != nil {
 		return err
 	}

@@ -60,6 +60,8 @@ const usage = `vcm  ·  Vocamash language learning data for people and agents
   vcm review forecast [--days N] [--plan-id ID]
 
   vcm lens analyze FILE|- [--format txt|epub|docx|srt|vtt|transcript] [--title TEXT]
+                    [--playback-url YOUTUBE_URL]
+  vcm lens analyze AUDIO_OR_VIDEO [--whisper-model FILE] [--title TEXT]
   vcm lens text TEXT|-
   vcm lens job JOB_ID
   vcm lens sources [--query TEXT]
@@ -246,8 +248,8 @@ func (c *command) run(ctx context.Context, argv []string) error {
 		return c.bulk(ctx, parts, opts, key)
 	}
 	if len(parts) >= 2 && parts[0] == "lens" && parts[1] == "analyze" {
-		if len(parts) != 3 || opts.only("format", "title") != nil {
-			return errors.New("usage: vcm lens analyze FILE|- [--format FORMAT] [--title TITLE]")
+		if len(parts) != 3 || opts.only("format", "title", "playback-url", "whisper-model") != nil {
+			return errors.New("usage: vcm lens analyze FILE|- [--format FORMAT] [--title TITLE] [--playback-url YOUTUBE_URL] [--whisper-model FILE]")
 		}
 		return c.analyze(ctx, parts[2], opts, key)
 	}

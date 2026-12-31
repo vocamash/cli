@@ -40,7 +40,7 @@ vcm assess
 ```
 
 - `vcm review due` reserves prompts for 15 minutes. Rate each answer yourself with `vcm review submit ATTEMPT_ID good`, replacing the ID and choosing `again`, `hard`, `good` or `easy`. Report assistance with `--assistance hint` when appropriate.
-- `vcm lens text -` reads a short passage from stdin without saving it. `vcm lens analyze` uploads the file for processing and saves its title, vocabulary statistics and cue times in your account. Use TXT, SRT, VTT, a transcript, EPUB or DOCX you are authorized to process. For videos and podcasts, supply captions or a transcript.
+- `vcm lens text -` reads a short passage from stdin without saving it. `vcm lens analyze` uploads the file for processing and saves its title, vocabulary statistics and cue times in your account. Use authorized TXT, SRT, VTT, transcript, EPUB, DOCX or [audio and video](#analyze-media) files.
 - `vcm assess` runs the interactive vocabulary test in a terminal using a CLI login. Type `q` to pause and run `vcm assess` again to continue. Inspect completed results with `vcm assess history` and `vcm assess result SESSION_ID`.
 - To continue an agent-assisted assessment in another chat, ask the agent to check `get_assessment_options` and resume your session. You can also inspect progress with `vcm call get_assessment_options --json`. Resuming is free. Assisted tests expire after 30 days of inactivity. Abandoning one ends it without a score or refund. Free accounts share one new test per UTC month across formal and assisted modes. If a test update interrupts an assisted session, check for a free replacement in the same UTC month.
 
@@ -111,7 +111,42 @@ vcm review due --words bank,"catch up" --limit 2 --json
 
 ## Analyze files
 
-`vcm lens analyze FILE` saves text up to 20,000 characters directly. Longer text and EPUB or DOCX use a file-specific upload, up to 5 MiB. The CLI hashes the exact bytes, verifies the official destination, uploads them and polls for up to ten minutes. For an interrupted upload, inspect `vcm lens job JOB_ID` and retry the identical input with the same idempotency key. Failed or expired jobs need a new key. The completed response includes `source_id` for `vcm lens report SOURCE_ID` and `vcm lens candidates SOURCE_ID`. Prefer the dedicated command to a raw `create_content_upload` call, whose response contains a private upload token.
+`vcm lens analyze FILE` saves text up to 20,000 characters directly unless you attach a playback link to a file or extract captions from local media. Longer text and EPUB or DOCX use a file-specific upload, up to 5 MiB. The CLI hashes the exact bytes, verifies the official destination, uploads them and polls for up to ten minutes. For an interrupted upload, inspect `vcm lens job JOB_ID` and retry the identical input with the same idempotency key. Failed or expired jobs need a new key. The completed response includes `source_id` for `vcm lens report SOURCE_ID` and `vcm lens candidates SOURCE_ID`. Prefer the dedicated command to a raw `create_content_upload` call, whose response contains a private upload token.
+
+## Analyze media
+
+### Local audio and video
+
+Install `ffmpeg` and `ffprobe` on PATH. The CLI extracts an embedded English text subtitle track when available. It skips forced subtitles, image tracks and tracks without an English language tag. For media without suitable captions, install [whisper.cpp](https://github.com/ggml-org/whisper.cpp) with `whisper-cli` on PATH and supply a local English model using `--whisper-model` or `VCM_WHISPER_MODEL`.
+
+```sh
+vcm lens analyze movie.mkv --title "Movie"
+vcm lens analyze lecture.mp4 --whisper-model ./ggml-base.en.bin
+vcm lens analyze episode.mp3 --whisper-model ./ggml-base.en.bin --json
+```
+
+Use a local MP4, M4V, M4A, M4B, MOV, MKV, WebM, MKA, OGA, OGG, Opus, AAC, FLAC, MP3, WAV or AVI file. The CLI prefers the English audio track and falls back to the first audio track. Local transcription expects English speech. Allow about 115 MB per hour of temporary disk space for decoded audio. The CLI removes temporary files on exit after processing. It sends the VTT and its metadata to Vocamash for one file analysis. Audio and video stay on your device. The generated VTT must fit the 5 MiB upload limit. The CLI uses the filename as the default title, so pass `--title` to keep the filename private.
+
+### YouTube
+
+Copy an authorized transcript with its timestamps or supply a VTT or SRT file. Attach a YouTube video link for playback from the resulting report. Replace `VIDEO_ID` with the video ID. The CLI keeps only the public video ID in the link and makes no request to YouTube. A file with a playback link uses one upload. A pasted transcript on stdin uses the direct text path up to 20,000 characters.
+
+```sh
+vcm lens analyze - --format transcript --playback-url 'https://www.youtube.com/watch?v=VIDEO_ID' < transcript.txt
+vcm lens analyze captions.vtt --playback-url 'https://youtu.be/VIDEO_ID'
+```
+
+### Podcast feeds
+
+Use a public HTTPS RSS feed that you are authorized to process. Inspect the feed first, then choose an `episode_id` from the returned `episodes`. Replace the placeholders in the following commands.
+
+```sh
+vcm call inspect_media '{"feed_url":"https://example.org/feed.xml"}' --json
+vcm call analyze_media '{"feed_url":"https://example.org/feed.xml","episode_id":"EPISODE_ID"}' --json
+vcm lens job JOB_ID
+```
+
+Each episode uses one file analysis. Prefer episodes with a publisher transcript. Without one, the service can send audio to Deepgram for transcription with your explicit approval. If the service reports `cloud_available`, add `"max_minutes":30` to the analysis request only when you approve cloud transcription for up to 30 minutes. Choose a limit between 1 and 120 minutes within your remaining allowance. Check the returned job with `vcm lens job` and open the completed report with `vcm lens report SOURCE_ID`.
 
 ## Look up a meaning
 
@@ -176,6 +211,6 @@ go vet ./...
 go build -o vcm ./cmd/vcm
 ```
 
-Optionally set `VOCAMASH_TOOL_CONTRACTS` to the path of an exported full-access `vcm tools --json` response when running `go test -race -count=1 ./...`. The HTTP fixtures check tool names, argument shapes and automatic idempotency keys against that file offline. The suite uses synthetic credentials.
+Optionally set `VOCAMASH_TOOL_CONTRACTS` to the path of an exported full-access `vcm tools --json` response when running `go test -race -count=1 ./...`. The HTTP fixtures check tool names, argument shapes and automatic idempotency keys against that file offline. The suite uses synthetic credentials. Install FFmpeg and ffprobe on PATH to run the local media integration tests. On Unix these tests use a simulated whisper-cli to verify audio conversion without downloading a model.
 
 The MIT license covers this client and the bundled skill. Vocamash is a hosted service. Server code, data and assessment items are outside this repository. Dictionary results include attribution where applicable.

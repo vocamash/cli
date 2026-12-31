@@ -151,7 +151,7 @@ func needsKey(name string) bool {
 		"save_study_plan", "save_time_zone", "get_review_queue", "submit_review",
 		"undo_review", "record_learning_observation", "start_assessment",
 		"resume_assessment", "pause_assessment", "abandon_assessment",
-		"submit_assessment_answer", "analyze_content", "create_content_upload",
+		"submit_assessment_answer", "analyze_content", "create_content_upload", "analyze_media",
 		"update_vocabulary", "transfer_plan_words", "release_review", "record_practice", "reset_review":
 		return true
 	}
